@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover" />
+<title>Neon Clash — 2D Sidescroller (200 Levels)</title>
+<style>
+  :root{
+    --bg1:#050816; --bg2:#071026; --neon-cyan:#4fe0ff; --neon-pink:#ff61d0; --neon-yellow:#ffd166; --neon-green:#7fffb2;
+    --panel:#071426bb;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial;background:linear-gradient(180deg,var(--bg1),var(--bg2));color:#eaf6ff}
+  .wrap{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;box-sizing:border-box;min-height:100vh}
+  header{width:100%;max-width:980px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  h1{font-size:18px;margin:0;color:var(--neon-yellow);text-shadow:0 0 10px rgba(255,209,102,0.12)}
+  .hud{display:flex;gap:8px;align-items:center}
+  .panel{background:var(--panel);padding:6px 10px;border-radius:10px;color:#eaf6ff;backdrop-filter:blur(6px);font-weight:700}
+  #game{border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,0.6);touch-action:none;display:block;background:linear-gradient(180deg,#04060d, #071026)}
+  .controls{display:flex;gap:8px;flex-wrap:wrap}
+  button.ui{background:transparent;border:1px solid #ffffff18;color:white;padding:8px 12px;border-radius:10px;font-weight:700}
+  .big{font-size:15px;padding:10px 14px}
+  .touch-row{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center}
+  .touch-btn{padding:12px 14px;border-radius:999px;background:#ffffff12;border:none;color:var(--neon-cyan);font-weight:800;font-size:16px;min-width:64px}
+  .touch-btn.warn{color:var(--neon-pink)}
+  .footer-note{font-size:12px;color:#9fb0c3;margin-top:6px;text-align:center}
+  @media(min-width:900px){ #game{width:900px;height:480px} }
+  @media(max-width:899px){ #game{width:calc(100% - 24px);height:380px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Neon Clash — Arena (2D)</h1>
+    <div class="hud">
+      <div class="panel">Level: <span id="level">1</span></div>
+      <div class="panel">HP: <span id="hp">100</span></div>
+      <div class="panel">Score: <span id="score">0</span></div>
+    </div>
+  </header>
+
+  <main style="width:100%;max-width:980px;display:flex;flex-direction:column;align-items:center">
+    <canvas id="game"></canvas>
+
+    <div class="controls" style="margin-top:8px">
+      <button id="start" class="ui big">Start / Restart</button>
+      <button id="save" class="ui big">Save</button>
+      <button id="load" class="ui big">Load</button>
+      <button id="reset" class="ui big">Reset</button>
+      <button id="howto" class="ui big">How to Play</button>
+    </div>
+
+    <div class="touch-row" style="margin-top:10px">
+      <button id="btn-left" class="touch-btn">◀</button>
+      <button id="btn-right" class="touch-btn">▶</button>
+      <button id="btn-jump" class="touch-btn">Jump</button>
+      <button id="btn-attack" class="touch-btn warn">Attack</button>
+      <button id="btn-dash" class="touch-btn">Dash</button>
+      <button id="btn-parry" class="touch-btn">Parry</button>
+    </div>
+
+    <div class="footer-note">Controls: Arrow keys / A D = move, W / ↑ = jump, Space = attack, Shift = dash, E = parry. Touch buttons included. Sounds synthesized.</div>
+  </main>
+</div>
+
+<script>
+/* Neon Clash — 2D Sidescroller
+   - Simple shapes (rectangles/circles)
+   - Futuristic neon look
+   - 5 Enemy types (ranged, sprinter, tanker, exploder, tactician)
+   - 200 Levels, balanced scaling (not too hard)
+   - Player: move, jump, attack (melee), dash (invuln), parry (reflect)
+   - Touch + keyboard
+   - Save/load via localStorage
+   - Synthesized audio via WebAudio (no external files)
+*/
+
+// ---------- Canvas setup ----------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let DPR = Math.max(1, window.devicePixelRatio || 1);
+
+// logical resolution (keeps aspect)
+const LOG_W = 900, LOG_H = 480;
+function resizeCanvas(){
+  const cssW = canvas.clientWidth || Math.min(window.innerWidth - 24, 900);
+  const cssH = canvas.clientHeight || Math.round(cssW * (LOG_H/LOG_W));
+  canvas.width = Math.round(cssW * DPR);
+  canvas.height = Math.round(cssH * DPR);
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', ()=>{ DPR = Math.max(1, window.devicePixelRatio || 1); resizeCanvas(); });
+resizeCanvas();
+
+// ---------- Audio (WebAudio synth for SFX) ----------
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const audioCtx = new AudioCtx();
+
+function playTone(freq, type='sine', duration=0.12, gain=0.06){
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, now);
+  g.gain.setValueAtTime(gain, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(now);
+  o.stop(now + duration);
+}
+
+function playClick(){
+  playTone(880, 'square', 0.06, 0.04);
+}
+function playHit(){
+  playTone(200, 'sawtooth', 0.10, 0.08);
+  playTone(660, 'sine', 0.08, 0.03);
+}
+function playParry(){
+  playTone(1200, 'sine', 0.14, 0.10);
+  playTone(780, 'triangle', 0.12, 0.05);
+}
+function playDash(){
+  playTone(420, 'sine', 0.12, 0.05);
+}
+function playLevelUp(){
+  playTone(900, 'sine', 0.14, 0.08);
+  setTimeout(()=>playTone(1100, 'sine', 0.10, 0.06), 120);
+}
+function playDeath(){
+  playTone(120, 'sawtooth', 0.28, 0.12);
+}
+
+// ---------- Game state ----------
+const UI = {
+  levelEl: document.getElementById('level'),
+  hpEl: document.getElementById('hp'),
+  scoreEl: document.getElementById('score'),
+  startBtn: document.getElementById('start'),
+  saveBtn: document.getElementById('save'),
+  loadBtn: document.getElementById('load'),
+  resetBtn: document.getElementById('reset'),
+  howtoBtn: document.getElementById('howto')
+};
+
+const touchButtons = {
+  left: document.getElementById('btn-left'),
+  right: document.getElementById('btn-right'),
+  jump: document.getElementById('btn-jump'),
+  attack: document.getElementById('btn-attack'),
+  dash: document.getElementById('btn-dash'),
+  parry: document.getElementById('btn-parry')
+};
+
+let state = {
+  running: false,
+  level: 1,
+  player: null,
+  enemies: [],
+  projectiles: [],
+  particles: [],
+  pickups: [],
+  score: 0,
+  waveRemaining: 0,
+  inTransition: false
+};
+
+// ---------- Player ----------
+function createPlayer(){
+  return {
+    x: 140, y: LOG_H - 80,
+    w: 28, h: 40,
+    vx:0, vy:0,
+    speed: 190, // run speed
+    jumpPower: 420,
+    onGround: true,
+    facing: 1, // 1 right, -1 left
+    hp: 120, maxHp:120,
+    attackCooldown:0,
+    dashTimer:0, dashCooldown:0,
+    parryTimer:0, parryCooldown:0,
+    combo:0,
+    invuln:0,
+    hitFlash:0
+  };
+}
+
+// ---------- Utilities ----------
+function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+function rand(min,max){ return Math.random()*(max-min)+min; }
+
+// ---------- Level setup ----------
+function setupLevel(n){
+  state.level = n;
+  // number of enemies grows gently up to a cap
+  state.waveRemaining = Math.min(28, 4 + Math.floor(n * 0.9));
+  state.enemies = [];
+  state.projectiles = [];
+  state.particles = [];
+  state.pickups = [];
+  state.inTransition = false;
+  // spawn some initial enemies
+  for(let i=0;i<Math.min(3, state.waveRemaining); i++){
+    state.enemies.push(spawnEnemyForLevel(state.level));
+    state.waveRemaining--;
+  }
+  updateUI();
+}
+
+// ---------- Enemy types ----------
+/*
+ Types:
+  - grunt (basic melee)
+  - ranged (shoots projectiles)
+  - sprinter (dashes)
+  - tanker (big hp)
+  - exploder (explodes on death)
+  - tactician (keeps distance, coordinates)
+*/
+function spawnEnemyForLevel(level){
+  const groundY = LOG_H - 60;
+  // Choose enemy type with weighted prob
+  let type;
+  const r = Math.random();
+  if(level < 3) type = 'grunt';
+  else {
+    if(r < 0.22) type = 'ranged';
+    else if(r < 0.40) type = 'sprinter';
+    else if(r < 0.55) type = 'tanker';
+    else if(r < 0.70) type = 'exploder';
+    else type = 'tactician';
+  }
+  // enemy base
+  const baseScale = 1 + Math.min(1.6, level/110);
+  let hp = Math.round(12 * baseScale + level*0.6);
+  let speed = 60 * baseScale;
+  let dmg = 10 + Math.floor(level*0.08);
+  if(type === 'ranged'){ hp = Math.round(9*baseScale + level*0.4); speed = 48*baseScale; dmg = 6; }
+  if(type === 'sprinter'){ hp = Math.round(11*baseScale + level*0.4); speed = 78*baseScale; dmg = 8; }
+  if(type === 'tanker'){ hp = Math.round(28*baseScale + level*1.2); speed = 34*baseScale; dmg = 16; }
+  if(type === 'exploder'){ hp = Math.round(13*baseScale + level*0.5); speed = 54*baseScale; dmg = 0; }
+  if(type === 'tactician'){ hp = Math.round(12*baseScale + level*0.5); speed = 56*baseScale; dmg = 8; }
+  // spawn x position (right side)
+  const x = LOG_W - rand(80, 140);
+  const en = {
+    id: Math.random().toString(36).slice(2,8),
+    type, x, y: groundY - (type==='tanker'?2:0),
+    w: (type==='tanker'?42:26), h: (type==='tanker'?44:34),
+    vx:0, vy:0, speed, hp, maxHp:hp, dmg,
+    state:'approach', timer: rand(0,1), lastShot:0, dashTimer:0, stunned:0
+  };
+  return en;
+}
+
+// ---------- Spawn projectiles ----------
+function spawnProjectile(x,y,vx,vy,source,life=3,damage=8,color='#9bdcff'){
+  state.projectiles.push({x,y,vx,vy,source,life,damage,color});
+}
+
+// ---------- Handle enemy death ----------
+function killEnemy(i){
+  const en = state.enemies[i];
+  // spawn particles
+  for(let p=0;p<8; p++){
+    state.particles.push({x:en.x + en.w/2, y:en.y + en.h/2, vx:(Math.random()-0.5)*220, vy:(Math.random()-0.8)*160, life:0.8+Math.random()*0.6, color:'#fff', size:2+Math.random()*3});
+  }
+  // exploder effect
+  if(en.type === 'exploder'){
+    playHit();
+    // damage nearby enemies a bit
+    for(let j=state.enemies.length-1;j>=0;j--){
+      if(state.enemies[j] !== en){
+        const dx = (state.enemies[j].x - en.x);
+        const dy = (state.enemies[j].y - en.y);
+        const d = Math.hypot(dx,dy);
+        if(d < 140){
+          state.enemies[j].hp -= 8 + Math.floor(state.level*0.06);
+          state.enemies[j].stunned = 0.18;
+        }
+      }
+    }
+    // visual ring
+    for(let i2=0;i2<18;i2++){
+      state.particles.push({x:en.x + en.w/2, y:en.y + en.h/2, vx:(Math.cos(i2/18*Math.PI*2)*(80+Math.random()*160)), vy:(Math.sin(i2/18*Math.PI*2)*(80+Math.random()*160)), life:0.9, color:'#ff8a59', size:2+Math.random()*2});
+    }
+  } else {
+    playHit();
+  }
+  // occasionally drop pickup
+  if(Math.random() < 0.08) state.pickups.push({x: en.x + en.w/2, y: en.y, life: 18, amount: 10 + Math.floor(state.level*0.06)});
+  // score reward
+  state.score += 8 + Math.floor(state.level*0.3);
+  state.enemies.splice(i,1);
+}
+
+// ---------- Input (keyboard + touch) ----------
+const keys = {};
+window.addEventListener('keydown', (e)=>{ keys[e.key.toLowerCase()] = true; if(e.key === ' '){ e.preventDefault(); }});
+window.addEventListener('keyup', (e)=>{ keys[e.key.toLowerCase()] = false; });
+
+function wireTouch(btn, downKey){
+  let active = false;
+  const start = (e)=>{ e.preventDefault(); active = true; keys[downKey] = true; };
+  const end = (e)=>{ e.preventDefault(); active = false; keys[downKey] = false; };
+  btn.addEventListener('touchstart', start, {passive:false});
+  btn.addEventListener('mousedown', start);
+  btn.addEventListener('touchend', end, {passive:false});
+  btn.addEventListener('mouseup', end);
+  btn.addEventListener('mouseleave', end);
+}
+wireTouch(touchButtons.left, 'a');
+wireTouch(touchButtons.right, 'd');
+wireTouch(touchButtons.jump, 'w');
+wireTouch(touchButtons.attack, ' ');
+wireTouch(touchButtons.dash, 'shift');
+wireTouch(touchButtons.parry, 'e');
+
+// ---------- Game mechanics ----------
+const gravity = 1200;
+const groundY = LOG_H - 60;
+
+function playerMeleeHit(){
+  const p = state.player;
+  if(p.attackCooldown > 0) return;
+  p.attackCooldown = 0.32;
+  // short forward rectangle hit
+  const reach = 44 + Math.floor(p.combo*2);
+  const hitX = p.facing > 0 ? p.x + p.w : p.x - reach;
+  // detect enemies intersecting
+  for(let i=state.enemies.length-1;i>=0;i--){
+    const en = state.enemies[i];
+    const ex = en.x, ey = en.y, ew = en.w, eh = en.h;
+    const cx = en.x + ew/2, cy = en.y + eh/2;
+    // simple distance check
+    const px = p.x + p.w/2 + p.facing * reach * 0.5;
+    const py = p.y + p.h/2;
+    const d = Math.hypot(cx - px, cy - py);
+    if(d < reach + ew*0.5){
+      // damage depends on combo
+      const dmg = Math.round(12 + p.combo*1.8 + Math.random()*4);
+      en.hp -= dmg;
+      en.hit = 0.18;
+      p.combo = Math.min(9, p.combo + 0.7);
+      if(en.hp <= 0) killEnemy(i);
+      else playHit();
+    }
+  }
+  // small attack sound
+  playClick();
+}
+
+function playerDash(){
+  const p = state.player;
+  if(p.dashCooldown > 0) return;
+  p.dashTimer = 0.18;
+  p.dashCooldown = 1.1;
+  p.invuln = p.dashTimer;
+  // small forward hop
+  p.x += p.facing * 46;
+  playDash();
+  // particles
+  for(let i=0;i<6;i++) state.particles.push({x:p.x + p.w/2, y:p.y + p.h/2, vx:(Math.random()-0.5)*160, vy:(Math.random()-0.6)*100, life:0.7, color:'#ffd166', size:2});
+}
+
+function playerParry(){
+  const p = state.player;
+  if(p.parryCooldown > 0) return;
+  p.parryTimer = 0.16;
+  p.parryCooldown = 2.0;
+  playParry();
+}
+
+// ---------- Enemy behaviors (side-scroller) ----------
+function updateEnemies(dt){
+  for(let i=state.enemies.length-1;i>=0;i--){
+    const en = state.enemies[i];
+    if(en.stunned && en.stunned > 0){ en.stunned = Math.max(0, en.stunned - dt); continue; }
+    en.timer += dt;
+    // simple AI: move left toward player (player is left side)
+    // except some variants:
+    if(en.type === 'ranged'){
+      // keep distance ~ 180px, shoot occasionally
+      const targetX = state.player.x + 180;
+      if(en.x > targetX + 12) en.x -= en.speed * dt;
+      else if(en.x < targetX - 12) en.x += en.speed * dt;
+      en.lastShot += dt;
+      const shotDelay = Math.max(1.0, 1.8 - state.level*0.01);
+      if(en.lastShot > shotDelay){
+        en.lastShot = 0;
+        // telegraphed projectile
+        const sx = en.x, sy = en.y + en.h/2 - 8;
+        // spawn a projectile moving left toward player with modest speed
+        const dirX = -1;
+        spawnProjectile(sx, sy, dirX * (200 + state.level*0.8), 0, en, 3.2, 8, '#9bdcff');
+        // warning particles
+        for(let p=0;p<6;p++) state.particles.push({x:sx, y:sy, vx:(Math.random()-0.5)*30, vy:(Math.random()-0.5)*20, life:0.6, color:'#9bdcff', size:1.5});
+      }
+    } else if(en.type === 'sprinter'){
+      // close and then dash left quickly
+      const distToPlayer = en.x - (state.player.x + state.player.w/2);
+      if(en.state === 'approach'){
+        if(distToPlayer > 120) en.x -= en.speed * dt;
+        else {
+          // prepare sprint
+          if(en.timer > 0.8 + Math.random()*0.8){
+            en.state = 'sprint';
+            en.dashTimer = 0.16 + Math.random()*0.12;
+            en.timer = 0;
+          }
+        }
+      } else if(en.state === 'sprint'){
+        // fast left movement (toward player)
+        en.x -= en.speed * 3.0 * dt;
+        en.dashTimer -= dt;
+        if(en.dashTimer <= 0) en.state = 'approach';
+      }
+    } else if(en.type === 'tanker'){
+      // slow steady push
+      if(en.x > state.player.x + 80) en.x -= en.speed * dt;
+      else en.x -= en.speed * 0.6 * dt;
+    } else if(en.type === 'exploder'){
+      // rush slow; if very close, die and explode
+      en.x -= en.speed * dt;
+      if(en.x < state.player.x + 40){
+        // explode instantly
+        // create area damage
+        for(let j=state.enemies.length-1;j>=0;j--){
+          const other = state.enemies[j];
+          const dx = Math.abs(other.x - en.x);
+          if(dx < 120) other.hp -= 8 + Math.floor(state.level*0.06);
+          if(other.hp <= 0) killEnemy(j);
+        }
+        killEnemy(i);
+        // explosion sound done in killEnemy
+        continue;
+      }
+    } else if(en.type === 'tactician'){
+      // keep a medium distance and occasionally back off/strafe
+      const ideal = 220 - Math.min(80, state.level*0.3);
+      const dx = en.x - (state.player.x + state.player.w/2);
+      if(dx > ideal + 12) en.x -= en.speed * dt;
+      else if(dx < ideal - 12) en.x += en.speed * dt;
+      // occasional small ranged shot like sprinter but slower
+      en.lastShot += dt;
+      if(en.lastShot > 2.2 + Math.random()*1.8){
+        en.lastShot = 0;
+        spawnProjectile(en.x, en.y + en.h/2 - 8, - (160 + state.level*0.6), 0, en, 2.6, 6, '#cde6ff');
+      }
+    } else {
+      // grunt
+      en.x -= en.speed * dt;
+    }
+
+    // basic collision with player
+    const px = state.player.x, py = state.player.y;
+    const pw = state.player.w, ph = state.player.h;
+    if(rectOverlap(en.x, en.y, en.w, en.h, px, py, pw, ph)){
+      // if player is dashing, enemy takes some damage
+      if(state.player.dashTimer > 0){
+        en.hp -= 10 + Math.floor(state.level*0.08);
+        en.hit = 0.14;
+      } else if(state.player.parryTimer > 0){
+        // parry stuns enemy and rewards combo
+        en.stunned = 0.6;
+        state.player.combo = Math.max(0, state.player.combo + 2);
+        state.score += 2;
+        playParry();
+      } else {
+        // damage player slowly while overlapping
+        state.player.hp -= en.dmg * dt * 6 * Math.min(1.4, 1 + state.level*0.004);
+        state.player.hitFlash = 0.12;
+      }
+    }
+
+    // remove if dead
+    if(en.hp <= 0){
+      killEnemy(i);
+    }
+  } // end enemies loop
+}
+
+// ---------- Projectiles ----------
+function updateProjectiles(dt){
+  for(let i=state.projectiles.length-1;i>=0;i--){
+    const pr = state.projectiles[i];
+    pr.x += pr.vx * dt;
+    pr.y += pr.vy * dt;
+    pr.life -= dt;
+    // collision with player if projectile owned by enemy
+    if(pr.source && pr.source !== 'player'){
+      if(rectOverlap(pr.x-6, pr.y-6, 12,12, state.player.x, state.player.y, state.player.w, state.player.h)){
+        // parry reflect
+        if(state.player.parryTimer > 0){
+          // reflect back with slightly higher speed
+          spawnProjectile(state.player.x + state.player.w/2, state.player.y + state.player.h/2, -pr.vx*1.1, pr.vy*0.4, 'player', 2.0, pr.damage, '#fff3b0');
+          state.player.combo = Math.min(9, state.player.combo + 1);
+          state.projectiles.splice(i,1);
+          playParry();
+          continue;
+        } else if(state.player.dashTimer > 0){
+          // ignore projectile while dashing
+          state.projectiles.splice(i,1);
+          continue;
+        } else {
+          state.player.hp -= pr.damage;
+          state.player.hitFlash = 0.14;
+          state.projectiles.splice(i,1);
+          playHit();
+          continue;
+        }
+      }
+    } else if(pr.source === 'player'){
+      // hit enemy
+      for(let j=state.enemies.length-1;j>=0;j--){
+        const en = state.enemies[j];
+        if(rectOverlap(pr.x-6, pr.y-6, 12,12, en.x, en.y, en.w, en.h)){
+          en.hp -= pr.damage;
+          en.hit = 0.14;
+          state.projectiles.splice(i,1);
+          if(en.hp <= 0) killEnemy(j);
+          break;
+        }
+      }
+    }
+    // remove if expired or out of bounds
+    if(pr.life <= 0 || pr.x < -40 || pr.x > LOG_W + 40) state.projectiles.splice(i,1);
+  }
+}
+
+// ---------- Pickups ----------
+function updatePickups(dt){
+  for(let i=state.pickups.length-1;i>=0;i--){
+    const pu = state.pickups[i];
+    pu.life -= dt;
+    if(pu.life <= 0){ state.pickups.splice(i,1); continue; }
+    if(rectOverlap(pu.x-10, pu.y-10, 20,20, state.player.x, state.player.y, state.player.w, state.player.h)){
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + pu.amount);
+      state.pickups.splice(i,1);
+      playTone(880, 'sine', 0.08, 0.06);
+    }
+  }
+}
+
+// ---------- Particles ----------
+function updateParticles(dt){
+  for(let i=state.particles.length-1;i>=0;i--){
+    const pa = state.particles[i];
+    pa.x += pa.vx * dt;
+    pa.y += pa.vy * dt;
+    pa.vy += 220 * dt;
+    pa.life -= dt;
+    if(pa.life <= 0) state.particles.splice(i,1);
+  }
+}
+
+// ---------- Collision helper ----------
+function rectOverlap(x1,y1,w1,h1, x2,y2,w2,h2){
+  return !(x1 + w1 < x2 || x1 > x2 + w2 || y1 + h1 < y2 || y1 > y2 + h2);
+}
+
+// ---------- Spawn logic (soft) ----------
+let spawnAccumulator = 0;
+function spawnLogic(dt){
+  if(state.waveRemaining <= 0) return;
+  spawnAccumulator += dt * (1 + state.level*0.008);
+  if(spawnAccumulator > 0.9){
+    const batch = Math.min(Math.ceil(spawnAccumulator), Math.min(3, state.waveRemaining));
+    for(let i=0;i<batch;i++){
+      state.enemies.push(spawnEnemyForLevel(state.level));
+      state.waveRemaining--;
+    }
+    spawnAccumulator = 0;
+  }
+}
+
+// ---------- Check level advance ----------
+function checkLevelAdvance(){
+  if(state.enemies.length === 0 && state.waveRemaining === 0 && !state.inTransition){
+    state.inTransition = true;
+    state.score += Math.round(14 + state.level*1.6);
+    // small heal between levels
+    state.pickups.push({x: LOG_W/2, y: LOG_H/2 - 20, life: 18, amount: 10});
+    setTimeout(()=>{
+      if(state.level < 200){
+        state.level++;
+        // gentle HP buff and small heal
+        state.player.maxHp = Math.min(300, state.player.maxHp + (state.level % 10 === 0 ? 6 : 0));
+        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 14);
+        setupLevel(state.level);
+        // spawn a few starter enemies
+        for(let i=0;i<Math.min(3, state.waveRemaining); i++){ state.enemies.push(spawnEnemyForLevel(state.level)); state.waveRemaining--; }
+        playLevelUp();
+      } else {
+        alert('You beat Level 200 — congrats! Save your progress.');
+        state.running = false;
+      }
+    }, 700);
+  }
+}
+
+// ---------- Draw ----------
+function draw(){
+  const w = canvas.width / DPR, h = canvas.height / DPR;
+  // background gradient and neon skyline
+  const bg = ctx.createLinearGradient(0,0,w,h);
+  bg.addColorStop(0,'#020416'); bg.addColorStop(1,'#04102a');
+  ctx.fillStyle = bg; ctx.fillRect(0,0,w,h);
+
+  // neon horizon bars
+  for(let i=0;i<6;i++){
+    const y = h - 80 - i*6;
+    ctx.fillStyle = `rgba(36,120,200,${0.02 + i*0.02})`;
+    ctx.fillRect(0, y, w, 6);
+  }
+
+  // ground
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, LOG_H - 60, w, 60);
+  // glowing strip
+  ctx.fillStyle = 'rgba(80,200,255,0.06)';
+  ctx.fillRect(0, LOG_H - 66, w, 6);
+
+  // particles
+  for(const pa of state.particles){
+    ctx.globalAlpha = Math.max(0, Math.min(1, pa.life));
+    ctx.fillStyle = pa.color;
+    ctx.beginPath(); ctx.arc(pa.x, pa.y, pa.size, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // pickups
+  for(const pu of state.pickups){
+    const a = Math.max(0, Math.min(1, pu.life/18));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = '#9bffb0';
+    ctx.fillRect(pu.x-8, pu.y-8, 16, 16);
+    ctx.globalAlpha = 1;
+  }
+
+  // enemies
+  for(const en of state.enemies){
+    // base body
+    let color = '#ff8a59';
+    if(en.type === 'ranged') color = '#9bdcff';
+    if(en.type === 'sprinter') color = '#ffcc5c';
+    if(en.type === 'tanker') color = '#b9c2c9';
+    if(en.type === 'exploder') color = '#ff7a59';
+    if(en.type === 'tactician') color = '#b36aff';
+
+    // draw body rectangle
+    ctx.fillStyle = color;
+    ctx.fillRect(en.x, en.y, en.w, en.h);
+    // health bar
+    const bw = en.w;
+    ctx.fillStyle = '#0008';
+    ctx.fillRect(en.x - 1, en.y - 10, bw + 2, 6);
+    const hpRatio = Math.max(0, en.hp / en.maxHp);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(en.x, en.y - 9, bw * hpRatio, 4);
+
+    // hit flash
+    if(en.hit && en.hit > 0){
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(en.x-2, en.y-2, en.w+4, en.h+4);
+      en.hit = Math.max(0, en.hit - 1/60);
+    }
+  }
+
+  // projectiles
+  for(const pr of state.projectiles){
+    ctx.beginPath();
+    ctx.fillStyle = pr.color;
+    ctx.ellipse(pr.x, pr.y, 6, 6, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // player
+  const p = state.player;
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(p.x + p.w/2, p.y + p.h + 8, p.w + 12, 8, 0, 0, Math.PI*2);
+  ctx.fill();
+  // body
+  ctx.fillStyle = p.dashTimer > 0 ? 'rgba(255,209,102,0.96)' : 'rgba(79,224,255,0.96)';
+  ctx.fillRect(p.x, p.y, p.w, p.h);
+  // parry ring
+  if(p.parryTimer > 0){
+    ctx.strokeStyle = 'rgba(102,211,255,0.9)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(p.x - 6, p.y - 6, p.w + 12, p.h + 12);
+  }
+  // hit flash
+  if(p.hitFlash > 0){
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(p.x - 4, p.y - 4, p.w + 8, p.h + 8);
+    p.hitFlash = Math.max(0, p.hitFlash - 1/60);
+  }
+
+  // HUD in-canvas (level center)
+  ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  ctx.font = '18px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText(`NEON ARENA — LEVEL ${state.level}`, LOG_W/2, 36);
+}
+
+// ---------- Main loop ----------
+let lastTime = performance.now();
+function loop(now){
+  const dt = Math.min(0.05, (now - lastTime)/1000);
+  lastTime = now;
+  if(!state.running){ draw(); requestAnimationFrame(loop); return; }
+
+  // ----- player controls -----
+  const p = state.player;
+  // horizontal input
+  let mx = 0;
+  if(keys['arrowleft'] || keys['a']) mx -= 1;
+  if(keys['arrowright'] || keys['d']) mx += 1;
+  if(mx !== 0){
+    p.vx = mx * p.speed;
+    p.facing = mx > 0 ? 1 : -1;
+  } else {
+    p.vx = 0;
+  }
+  // jump
+  if((keys['w'] || keys['arrowup']) && p.onGround){
+    p.vy = -p.jumpPower;
+    p.onGround = false;
+  }
+  // attack
+  if((keys[' '] || keys['k'] || keys['j']) && p.attackCooldown <= 0){
+    playerMeleeHit();
+  }
+  // dash
+  if((keys['shift'] || keys['q']) && p.dashCooldown <= 0){
+    playerDash();
+  }
+  // parry
+  if((keys['e']) && p.parryCooldown <= 0){
+    playerParry();
+  }
+
+  // update player timers
+  p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+  p.dashCooldown = Math.max(0, p.dashCooldown - dt);
+  p.parryCooldown = Math.max(0, p.parryCooldown - dt);
+  if(p.dashTimer > 0){ p.dashTimer = Math.max(0, p.dashTimer - dt); p.invuln = p.dashTimer; }
+  if(p.parryTimer > 0) p.parryTimer = Math.max(0, p.parryTimer - dt);
+  if(p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
+
+  // physics
+  if(!p.onGround){
+    p.vy += gravity * dt;
+  }
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+  // ground collision
+  if(p.y + p.h >= groundY){
+    p.y = groundY - p.h;
+    p.vy = 0;
+    p.onGround = true;
+  }
+  // clamp to left/right bounds
+  p.x = clamp(p.x, 8, LOG_W - p.w - 8);
+
+  // update world
+  spawnLogic(dt);
+  updateEnemies(dt);
+  updateProjectiles(dt);
+  updatePickups(dt);
+  updateParticles(dt);
+
+  // combo decay
+  p.combo = Math.max(0, p.combo - dt*0.5);
+
+  // hit combos give tiny heal occasionally
+  if(p.combo > 0 && Math.random() < 0.002) p.hp = Math.min(p.maxHp, p.hp + 0.02);
+
+  // death
+  if(p.hp <= 0){
+    state.running = false;
+    playDeath();
+    alert('You were defeated. Press Start to retry current level or Reset to go to level 1.');
+  }
+
+  checkLevelAdvance();
+  draw();
+  updateUI();
+  if(state.running) requestAnimationFrame(loop);
+}
+
+// ---------- UI and save/load ----------
+function updateUI(){
+  UI.levelEl.textContent = state.level;
+  UI.hpEl.textContent = Math.max(0, Math.round(state.player.hp));
+  UI.scoreEl.textContent = state.score;
+}
+
+UI.startBtn.addEventListener('click', ()=>{
+  // resume audio context on user interaction
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+  startGame();
+});
+UI.saveBtn.addEventListener('click', ()=>{
+  const save = {level: state.level, score: state.score, playerHp: state.player.hp, playerMaxHp: state.player.maxHp};
+  localStorage.setItem('neonclash_save', JSON.stringify(save));
+  alert('Saved progress.');
+});
+UI.loadBtn.addEventListener('click', ()=>{
+  const data = localStorage.getItem('neonclash_save');
+  if(!data){ alert('No save found'); return; }
+  const s = JSON.parse(data);
+  state.level = s.level || 1;
+  state.score = s.score || 0;
+  state.player.maxHp = s.playerMaxHp || state.player.maxHp;
+  state.player.hp = s.playerHp || state.player.hp;
+  setupLevel(state.level);
+  alert('Loaded progress.');
+});
+UI.resetBtn.addEventListener('click', ()=>{
+  localStorage.removeItem('neonclash_save');
+  state.level = 1; state.score = 0; state.player.maxHp = 120; state.player.hp = 120;
+  setupLevel(1);
+  alert('Progress reset.');
+});
+UI.howtoBtn.addEventListener('click', ()=> {
+  alert('How to play:\\n- Move: Arrow keys or A/D.\\n- Jump: W or Up.\\n- Attack: Space (melee).\\n- Dash: Shift (short invulnerability + forward burst).\\n- Parry: E (reflect enemy projectiles if timed).\\n- Touch buttons available.\\n- 200 levels: each level has a few enemies; balance is gentle. Good luck!');
+});
+
+// ---------- Input hint resume for audio on iPad ----------
+document.addEventListener('touchstart', ()=>{ if(audioCtx.state === 'suspended') audioCtx.resume(); }, {passive:true});
+
+// ---------- Start / initial state ----------
+function startGame(){
+  state.player = createPlayer();
+  setupLevel(state.level || 1);
+  state.running = true;
+  state.score = state.score || 0;
+  lastTime = performance.now();
+  // initial spawn
+  for(let i=0;i<Math.min(4, state.waveRemaining); i++){ state.enemies.push(spawnEnemyForLevel(state.level)); state.waveRemaining--; }
+  requestAnimationFrame(loop);
+}
+
+// draw one frame initially
+state.player = createPlayer();
+setupLevel(1);
+draw();
+
+</script>
+</body>
+</html>
